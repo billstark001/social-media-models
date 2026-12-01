@@ -239,6 +239,18 @@ func (s *Scenario) ResearchResult(run RunResult) (*ResearchResult, error) {
 		return nil, err
 	}
 	r := &s.research.state
+	// A natural stop can fall between requested observations. Retain its actual
+	// endpoint and the remaining exposure window without advancing the model or
+	// consuming RNG. Repeated result reads must not append or count it twice.
+	if run.Completed && run.Step >= r.Options.ObserveAt[0] &&
+		(len(r.Endpoints) == 0 || r.Endpoints[len(r.Endpoints)-1].Step < run.Step) {
+		pathway, err := s.research.measure.Measure(opinions, s.Model.GetGraph(), s.Metadata.HKParams.Tolerance)
+		if err != nil {
+			return nil, err
+		}
+		r.Endpoints = append(r.Endpoints, ResearchEndpoint{run.Step, run.Step - r.Options.ObserveAt[0], pathway, r.Window})
+		r.Window = Exposure{}
+	}
 	var trace *TraceReceipt
 	if s.research.trace != nil && run.Completed {
 		trace, err = s.research.trace.Finish()

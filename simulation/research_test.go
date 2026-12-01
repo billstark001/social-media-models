@@ -167,6 +167,71 @@ func TestFixedHorizonKeepsCollectingAfterStableState(t *testing.T) {
 	}
 }
 
+func TestNaturalResearchStopRetainsTerminalWindowAndResumes(t *testing.T) {
+	m := researchMetadata()
+	m.MaxSimulationStep = 100
+	m.HKParams.Influence, m.HKParams.RewiringRate = 0, 0
+	options := simulation.ScenarioOptions{EnableDumps: true, Quiet: true,
+		Research: &simulation.ResearchOptions{ObserveAt: []int{0, 16, 32, 48, 64, 80, 96, 100}}}
+	dir := t.TempDir()
+	s := simulation.NewScenarioWithOptions(dir, m, options)
+	if err := s.InitError(); err != nil {
+		t.Fatal(err)
+	}
+	run := s.StepTillEndResult(context.Background())
+	if !run.Completed || run.StopReason != "halt" || run.Step != 61 {
+		t.Fatalf("unexpected natural stop: %+v", run)
+	}
+	before, err := s.Model.(*simulation.Float64ModelWrapper[dynamics.HKParams]).M.RNG.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := s.ResearchResult(run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := result.Endpoints[len(result.Endpoints)-1]
+	if last.Step != 61 || last.RelativeStep != 61 || last.Exposure.Updates != 13*m.NodeCount {
+		t.Fatalf("lost actual terminal window: %+v", last)
+	}
+	total := 0
+	for _, point := range result.Endpoints {
+		total += point.Exposure.Updates
+	}
+	if total != run.Step*m.NodeCount {
+		t.Fatalf("lost exposure updates: %d", total)
+	}
+	after, err := s.Model.(*simulation.Float64ModelWrapper[dynamics.HKParams]).M.RNG.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(before, after) {
+		t.Fatal("terminal observation consumed RNG")
+	}
+	again, err := s.ResearchResult(run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(result, again) {
+		t.Fatal("reading terminal result counted the window twice")
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s = simulation.NewScenarioWithOptions(dir, m, options)
+	defer s.Close()
+	if !s.Load() {
+		t.Fatal("could not load naturally completed run")
+	}
+	loaded, err := s.ResearchResult(s.StepTillEndResult(context.Background()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(result.Endpoints, loaded.Endpoints) || !reflect.DeepEqual(result.FinalOpinions, loaded.FinalOpinions) {
+		t.Fatal("terminal window changed when reading persisted completion")
+	}
+}
+
 func TestResearchRejectsUnknownVersionBeforeUpgrading(t *testing.T) {
 	for _, version := range []int{-1, simulation.CurrentDataVersion + 1} {
 		metadata := researchMetadata()

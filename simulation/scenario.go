@@ -409,6 +409,12 @@ const OPINION_CHANGE_THRESHOLD = 1e-7
 const STOP_SIM_STEPS = 60
 const SAVE_INTERVAL = 300 // seconds
 
+// NaturalStopReached reports the same halt condition used by the run loop,
+// including for a completed scenario restored from its final snapshot.
+func (s *Scenario) NaturalStopReached() bool {
+	return !s.FixedHorizon && s.StableSteps > STOP_SIM_STEPS
+}
+
 func (s *Scenario) StepTillEnd(ctx context.Context) {
 	_ = s.StepTillEndResult(ctx)
 }
@@ -487,7 +493,7 @@ func (s *Scenario) StepTillEndResult(ctx context.Context) RunResult {
 			})
 		}
 
-		if !s.FixedHorizon && s.StableSteps > STOP_SIM_STEPS {
+		if s.NaturalStopReached() {
 			return false, didDump
 		}
 

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -85,6 +86,37 @@ func TestCancelledPersistentJobHasRecoverySnapshotAndNoFinishMark(t *testing.T) 
 	}
 	if code, err := runJob(context.Background(), path, io.Discard); code != 0 || err != nil {
 		t.Fatalf("resume: code=%d err=%v", code, err)
+	}
+}
+
+func TestNaturalPersistentJobRetainsActualEndpointAndFinishedReason(t *testing.T) {
+	for _, cap := range []int{61, 100} {
+		t.Run(fmt.Sprint(cap), func(t *testing.T) {
+			path, job := fixtureJob(t)
+			job.FixedHorizon = false
+			job.Metadata.HKParams.Influence, job.Metadata.HKParams.RewiringRate = 0, 0
+			job.Metadata.MaxSimulationStep = cap
+			job.ObserveAt = []int{0, 16, 32, 48, cap}
+			writeJob(t, path, job)
+			var first, second bytes.Buffer
+			if code, err := runJob(context.Background(), path, &first); code != 0 || err != nil {
+				t.Fatalf("natural run: code=%d err=%v", code, err)
+			}
+			var frame researchResultFrame
+			if err := json.Unmarshal(first.Bytes(), &frame); err != nil {
+				t.Fatal(err)
+			}
+			result := frame.Result
+			if result.StopReason != "halt" || result.StoppedAt != 61 || result.Endpoints[len(result.Endpoints)-1].Step != 61 {
+				t.Fatalf("natural result lost terminal state: %+v", result)
+			}
+			if code, err := runJob(context.Background(), path, &second); code != 0 || err != nil {
+				t.Fatalf("natural recovery: code=%d err=%v", code, err)
+			}
+			if first.String() != second.String() {
+				t.Fatal("natural completion changed after recovery")
+			}
+		})
 	}
 }
 

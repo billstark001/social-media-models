@@ -146,8 +146,12 @@ func runJob(ctx context.Context, path string, output io.Writer) (int, error) {
 	}
 	if run.StopReason == "already_finished" {
 		run.StopReason = "horizon"
+		if scenario.NaturalStopReached() {
+			run.StopReason = "halt"
+		}
 	}
-	if run.Step != job.Metadata.MaxSimulationStep {
+	if run.Step > job.Metadata.MaxSimulationStep ||
+		(run.Step != job.Metadata.MaxSimulationStep && (job.FixedHorizon || run.StopReason != "halt")) {
 		return 1, fmt.Errorf("research run ended before its fixed horizon")
 	}
 	result, err := scenario.ResearchResult(run)
