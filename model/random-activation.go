@@ -1,6 +1,6 @@
 package model
 
-import "math/rand/v2"
+import rand "smp/reproseed"
 
 // RandomActivation manages agent activation and scheduling.
 type RandomActivation[O any, P any] struct {

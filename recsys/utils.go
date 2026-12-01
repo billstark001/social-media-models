@@ -2,8 +2,8 @@ package recsys
 
 import (
 	"math"
-	"math/rand/v2"
 	"smp/model"
+	rand "smp/reproseed"
 	"sort"
 
 	"gonum.org/v1/gonum/graph"

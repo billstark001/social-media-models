@@ -1,7 +1,7 @@
 package utils
 
 import (
-	"math/rand/v2"
+	rand "smp/reproseed"
 
 	"gonum.org/v1/gonum/graph/simple"
 )

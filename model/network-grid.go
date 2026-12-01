@@ -1,6 +1,7 @@
 package model
 
 import (
+	rand "smp/reproseed"
 	"sync"
 
 	"gonum.org/v1/gonum/graph/simple"
@@ -55,9 +56,7 @@ func (ng *NetworkGrid[O, P]) GetNeighbors(nodeID int64, includeCenter bool) []*S
 	defer ng.mu.RUnlock()
 
 	var result []*SMPAgent[O, P]
-	neighbors := ng.Graph.From(nodeID)
-	for neighbors.Next() {
-		neighborID := neighbors.Node().ID()
+	for _, neighborID := range rand.NodeIDs(ng.Graph.From(nodeID)) {
 		result = append(result, ng.AgentMap[neighborID])
 	}
 	if includeCenter {

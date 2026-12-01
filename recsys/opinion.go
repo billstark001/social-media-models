@@ -2,7 +2,7 @@ package recsys
 
 import (
 	"math"
-	"math/rand/v2"
+	rand "smp/reproseed"
 	"sort"
 
 	"smp/model"

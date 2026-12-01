@@ -2,7 +2,7 @@ package model
 
 import (
 	"math"
-	"math/rand/v2"
+	rand "smp/reproseed"
 
 	"gonum.org/v1/gonum/graph/simple"
 )
@@ -90,10 +90,8 @@ func NewSMPModel[O any, P any](
 		opinionsVal = *opinions
 	}
 
-	nodes := graph.Nodes()
 	i := 0
-	for nodes.Next() {
-		nodeID := nodes.Node().ID()
+	for _, nodeID := range rand.NodeIDs(graph.Nodes()) {
 		var opinion O
 		if int(nodeID) < len(opinionsVal) {
 			opinion = opinionsVal[nodeID]

@@ -1,8 +1,8 @@
 package recsys
 
 import (
-	"math/rand/v2"
 	"smp/model"
+	rand "smp/reproseed"
 )
 
 type Random[O any, P any] struct {

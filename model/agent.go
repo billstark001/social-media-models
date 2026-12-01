@@ -1,6 +1,6 @@
 package model
 
-import "math/rand/v2"
+import rand "smp/reproseed"
 
 // events & records
 

@@ -2,7 +2,7 @@ package recsys
 
 import (
 	"log"
-	"math/rand/v2"
+	rand "smp/reproseed"
 	"sort"
 
 	"smp/model"
@@ -220,7 +220,8 @@ func (s *Structure[O, P]) Recommend(agent *model.SMPAgent[O, P], neighborIDs map
 		score float64
 	}
 	candidates := make([]scored, 0, len(rawScores))
-	for id, sc := range rawScores {
+	for _, id := range rand.Keys(rawScores) {
+		sc := rawScores[id]
 		if s.noiseStd > 0 {
 			noise := s.rng.NormFloat64() * s.noiseStd
 			sc = max(sc*(1-2*noise)+noise, 0)

@@ -4,11 +4,11 @@ import (
 	"context"
 	"fmt"
 	"log"
-	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"smp/dynamics"
 	"smp/model"
+	rand "smp/reproseed"
 	"smp/utils"
 	"time"
 
