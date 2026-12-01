@@ -1,5 +1,7 @@
 # Social Media Models
 
+This historical reconstruction branch adds a narrowly scoped [deterministic March audit runner](docs/march-repro-audit.md). It is based on `58f8a49`; it does not identify the unrecorded exact data3 producer or include the later ranked-tie fix. The regular simulator below remains the March source.
+
 A Go implementation of agent-based social media simulation models with pluggable opinion dynamics. The framework supports multiple opinion-dynamics rules (Hegselmann-Krause, Deffuant) and several recommendation strategies.
 
 ## Repository Structure
@@ -381,8 +383,7 @@ with RawSimulationRecord("./run", metadata) as rec:
 
 ### Running simulations from Python
 
-`smp_bindings` can launch the compiled Go binary as a subprocess, parse its
-per-step progress output, and run multiple simulations concurrently.
+`smp_bindings` can launch the compiled Go binary as a subprocess, parse its per-step progress output, and run multiple simulations concurrently.
 
 ```python
 from smp_bindings import run_simulations, is_simulation_finished
@@ -415,10 +416,7 @@ print("Completed:", completed)
 print(is_simulation_finished("./run", scenarios[0]))
 ```
 
-`show_progress=None` (default) auto-detects whether stdout is a terminal:
-in interactive sessions each simulation prints live step counts; in batch /
-CI runs it falls back to a `tqdm` overall bar if available, or plain print
-counts otherwise.
+`show_progress=None` (default) auto-detects whether stdout is a terminal: in interactive sessions each simulation prints live step counts; in batch / CI runs it falls back to a `tqdm` overall bar if available, or plain print counts otherwise.
 
 ### Migration CLI
 
