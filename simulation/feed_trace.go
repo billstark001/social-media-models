@@ -2,8 +2,12 @@ package simulation
 
 import (
 	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"hash"
+	"io"
 	"os"
 	"path/filepath"
 
@@ -11,16 +15,18 @@ import (
 )
 
 type TraceReceipt struct {
-	Version int    `json:"version"`
-	Path    string `json:"path"`
-	Updates int    `json:"updates"`
-	Slots   int    `json:"slots"`
+	Version  int    `json:"version"`
+	Path     string `json:"path"`
+	PathBase string `json:"path_base,omitempty"`
+	Updates  int    `json:"updates"`
+	Slots    int    `json:"slots"`
 }
 
 type TracePosition struct {
-	Offset  int64 `json:"offset"`
-	Updates int   `json:"updates"`
-	Slots   int   `json:"slots"`
+	Offset  int64  `json:"offset"`
+	Updates int    `json:"updates"`
+	Slots   int    `json:"slots"`
+	SHA256  string `json:"sha256,omitempty"`
 }
 
 // FeedTrace seals a gzip member at each microscopic checkpoint. The saved byte
@@ -33,9 +39,13 @@ type FeedTrace struct {
 	position   TracePosition
 	finalized  bool
 	err        error
+	digest     hash.Hash
 }
 
 func OpenFeedTrace(path string, position TracePosition) (*FeedTrace, error) {
+	if position.Offset < 0 || position.Updates < 0 || position.Slots < 0 {
+		return nil, fmt.Errorf("invalid exposure trace checkpoint position")
+	}
 	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		return nil, err
 	}
@@ -44,9 +54,17 @@ func OpenFeedTrace(path string, position TracePosition) (*FeedTrace, error) {
 		if info.Size() != position.Offset {
 			return nil, fmt.Errorf("finished exposure trace differs from snapshot")
 		}
+		if _, err := tracePrefixDigest(path, position); err != nil {
+			return nil, err
+		}
 		return &FeedTrace{path: path, position: position, finalized: true}, nil
 	} else if !os.IsNotExist(err) {
 		return nil, err
+	}
+	if position.Offset > 0 {
+		if _, err := os.Stat(partial); err != nil {
+			return nil, fmt.Errorf("missing exposure trace checkpoint prefix: %w", err)
+		}
 	}
 	file, err := os.OpenFile(partial, os.O_CREATE|os.O_RDWR, 0644)
 	if err != nil {
@@ -57,6 +75,11 @@ func OpenFeedTrace(path string, position TracePosition) (*FeedTrace, error) {
 		_ = file.Close()
 		return nil, fmt.Errorf("exposure trace is shorter than its saved offset")
 	}
+	digest, err := tracePrefixDigest(partial, position)
+	if err != nil {
+		_ = file.Close()
+		return nil, err
+	}
 	if err := file.Truncate(position.Offset); err != nil {
 		_ = file.Close()
 		return nil, err
@@ -65,7 +88,23 @@ func OpenFeedTrace(path string, position TracePosition) (*FeedTrace, error) {
 		_ = file.Close()
 		return nil, err
 	}
-	return &FeedTrace{file: file, path: path, position: position}, nil
+	return &FeedTrace{file: file, path: path, position: position, digest: digest}, nil
+}
+
+func tracePrefixDigest(path string, position TracePosition) (hash.Hash, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	digest := sha256.New()
+	if _, err := io.CopyN(digest, file, position.Offset); err != nil {
+		return nil, err
+	}
+	if position.SHA256 != "" && hex.EncodeToString(digest.Sum(nil)) != position.SHA256 {
+		return nil, fmt.Errorf("exposure trace prefix differs from its checkpoint SHA256")
+	}
+	return digest, nil
 }
 
 func (t *FeedTrace) Record(step int, recipient int64, feed *model.FeedDetails[float64]) {
@@ -77,7 +116,7 @@ func (t *FeedTrace) Record(step int, recipient int64, feed *model.FeedDetails[fl
 		return
 	}
 	if t.compressed == nil {
-		t.compressed, t.err = gzip.NewWriterLevel(t.file, gzip.BestSpeed)
+		t.compressed, t.err = gzip.NewWriterLevel(io.MultiWriter(t.file, t.digest), gzip.BestSpeed)
 		if t.err != nil {
 			return
 		}
@@ -108,6 +147,7 @@ func (t *FeedTrace) Checkpoint() (TracePosition, error) {
 		return t.position, t.err
 	}
 	t.position.Offset, t.err = t.file.Seek(0, 1)
+	t.position.SHA256 = hex.EncodeToString(t.digest.Sum(nil))
 	return t.position, t.err
 }
 

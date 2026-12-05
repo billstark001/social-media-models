@@ -28,6 +28,7 @@ type Scenario struct {
 	StableSteps     int
 	FixedHorizon    bool
 	ResearchOptions *ResearchOptions
+	RelocatePath    func(string) (string, error)
 	research        *researchObserver
 
 	OutputJSONProgress   bool
@@ -53,6 +54,7 @@ type RunResult struct {
 type ScenarioOptions struct {
 	FixedHorizon         bool
 	Research             *ResearchOptions
+	RelocatePath         func(string) (string, error)
 	OutputJSONProgress   bool
 	EnableDumps          bool
 	Quiet                bool
@@ -74,6 +76,7 @@ func NewScenarioWithOptions(dir string, metadata *ScenarioMetadata, options Scen
 		BaseDir:              dir,
 		FixedHorizon:         options.FixedHorizon,
 		ResearchOptions:      options.Research,
+		RelocatePath:         options.RelocatePath,
 		Metadata:             metadata,
 		OutputJSONProgress:   options.OutputJSONProgress,
 		EnableDumps:          options.EnableDumps,

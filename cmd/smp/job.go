@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"smp/simulation"
@@ -17,6 +18,7 @@ import (
 // persistentJob is the file protocol for reproducible full-history runs.
 // Policy and observer state share the model's recovery snapshot.
 type persistentJob struct {
+	PathBase       string                       `json:"path_base,omitempty"`
 	BasePath       string                       `json:"base_path"`
 	Metadata       *simulation.ScenarioMetadata `json:"metadata"`
 	PolicyChange   *simulation.PolicyChange     `json:"policy_change,omitempty"`
@@ -25,6 +27,9 @@ type persistentJob struct {
 	ResultProtocol string                       `json:"result_protocol"`
 	ExposureTrace  string                       `json:"exposure_trace,omitempty"`
 	TraceStart     int                          `json:"trace_start,omitempty"`
+	base           string
+	trace          string
+	pathMap        *utils.PathMap
 }
 
 type researchResultFrame struct {
@@ -34,6 +39,10 @@ type researchResultFrame struct {
 }
 
 func readJob(path string) (*persistentJob, error) {
+	return readJobWithMap(path, nil)
+}
+
+func readJobWithMap(path string, mapping *utils.PathMap) (*persistentJob, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -64,29 +73,101 @@ func readJob(path string) (*persistentJob, error) {
 	if err := job.Metadata.Validate(); err != nil {
 		return nil, err
 	}
-	directory := filepath.Join(job.BasePath, job.Metadata.UniqueName)
-	if job.ExposureTrace != "" {
-		directory, err := filepath.Abs(directory)
-		if err != nil {
-			return nil, err
-		}
-		trace, err := filepath.Abs(job.ExposureTrace)
-		if err != nil {
-			return nil, err
-		}
-		if filepath.Dir(trace) != directory {
-			return nil, fmt.Errorf("exposure_trace must be inside its run directory")
-		}
+	if err := job.resolvePaths(path, mapping); err != nil {
+		return nil, err
 	}
 	return job, nil
 }
 
+func (job *persistentJob) resolvePaths(path string, mapping *utils.PathMap) error {
+	job.pathMap = mapping
+	base := job.BasePath
+	switch job.PathBase {
+	case "":
+		var err error
+		base, err = mapping.Resolve(base)
+		if err != nil {
+			return err
+		}
+	case "job":
+		if utils.AbsolutePath(base) || strings.Contains(base, "\\") {
+			return fmt.Errorf("job-relative base_path must use a POSIX relative path")
+		}
+		base = filepath.Join(filepath.Dir(path), filepath.FromSlash(base))
+	default:
+		return fmt.Errorf("unsupported job path_base %q", job.PathBase)
+	}
+	var err error
+	job.base, err = filepath.Abs(base)
+	if err != nil {
+		return err
+	}
+	if job.PathBase == "" {
+		manifest, err := filepath.Abs(path)
+		if err != nil {
+			return err
+		}
+		relative, err := filepath.Rel(job.base, manifest)
+		if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
+			return fmt.Errorf("legacy job is outside its recorded base_path; supply an explicit path map or a portable job")
+		}
+	}
+	job.trace = ""
+	if job.ExposureTrace != "" {
+		trace := job.ExposureTrace
+		if job.PathBase == "job" {
+			if utils.AbsolutePath(trace) || strings.Contains(trace, "\\") {
+				return fmt.Errorf("portable exposure_trace must be run-relative")
+			}
+			trace = filepath.Join(job.base, job.Metadata.UniqueName, filepath.FromSlash(trace))
+		} else {
+			trace, err = mapping.Resolve(trace)
+			if err != nil {
+				return err
+			}
+		}
+		job.trace, err = filepath.Abs(trace)
+		if err != nil {
+			return err
+		}
+		if job.PathBase == "" && filepath.Dir(job.trace) != filepath.Join(job.base, job.Metadata.UniqueName) {
+			return fmt.Errorf("exposure_trace must be inside its run directory")
+		}
+	}
+	return nil
+}
+
+func (job *persistentJob) portable() persistentJob {
+	result := *job
+	result.PathBase, result.BasePath = "job", ".."
+	if job.ExposureTrace != "" {
+		if job.PathBase == "job" {
+			result.ExposureTrace = filepath.ToSlash(filepath.Clean(filepath.FromSlash(job.ExposureTrace)))
+		} else {
+			result.ExposureTrace = filepath.Base(job.trace)
+		}
+	}
+	return result
+}
+
 func runJob(ctx context.Context, path string, output io.Writer) (int, error) {
-	job, err := readJob(path)
+	return runJobWithPathMap(ctx, path, os.Getenv("EHK_PATH_MAP"), output)
+}
+
+func runJobWithPathMap(ctx context.Context, path, mappingPath string, output io.Writer) (int, error) {
+	var mapping *utils.PathMap
+	var err error
+	if mappingPath != "" {
+		mapping, err = utils.LoadPathMap(mappingPath)
+		if err != nil {
+			return 2, err
+		}
+	}
+	job, err := readJobWithMap(path, mapping)
 	if err != nil {
 		return 2, err
 	}
-	directory := filepath.Join(job.BasePath, job.Metadata.UniqueName)
+	directory := filepath.Join(job.base, job.Metadata.UniqueName)
 	if err := os.MkdirAll(directory, 0755); err != nil {
 		return 1, err
 	}
@@ -120,11 +201,13 @@ func runJob(ctx context.Context, path string, output io.Writer) (int, error) {
 	if err := freezeJob(filepath.Join(directory, "job.json"), job); err != nil {
 		return 1, err
 	}
-	scenario := simulation.NewScenarioWithOptions(job.BasePath, job.Metadata, simulation.ScenarioOptions{
+	portable := job.portable()
+	scenario := simulation.NewScenarioWithOptions(job.base, job.Metadata, simulation.ScenarioOptions{
 		EnableDumps: true, Quiet: true, OutputJSONProgress: false,
 		FixedHorizon: job.FixedHorizon,
+		RelocatePath: mapping.Resolve,
 		Research: &simulation.ResearchOptions{ObserveAt: job.ObserveAt, PolicyChange: job.PolicyChange,
-			ExposureTrace: job.ExposureTrace, TraceStart: job.TraceStart},
+			ExposureTrace: portable.ExposureTrace, TracePathBase: "run", TraceStart: job.TraceStart},
 	})
 	defer scenario.Close()
 	initialized, err := initializeScenario(scenario)
@@ -167,7 +250,8 @@ func runJob(ctx context.Context, path string, output io.Writer) (int, error) {
 }
 
 func freezeJob(path string, job *persistentJob) error {
-	data, err := json.Marshal(job)
+	portable := job.portable()
+	data, err := json.Marshal(&portable)
 	if err != nil {
 		return err
 	}
@@ -182,7 +266,14 @@ func freezeJob(path string, job *persistentJob) error {
 		if err := decoder.Decode(new(any)); err != io.EOF {
 			return fmt.Errorf("frozen job must contain exactly one object")
 		}
-		canonical, err := json.Marshal(&frozen)
+		if err := frozen.resolvePaths(path, job.pathMap); err != nil {
+			return err
+		}
+		if frozen.base != job.base || frozen.trace != job.trace {
+			return fmt.Errorf("persistent job location differs; supply an explicit path map for legacy data")
+		}
+		value := frozen.portable()
+		canonical, err := json.Marshal(&value)
 		if err != nil || !bytes.Equal(canonical, data) {
 			return fmt.Errorf("persistent job differs from the existing run")
 		}

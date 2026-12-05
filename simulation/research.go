@@ -3,6 +3,7 @@ package simulation
 import (
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"reflect"
 	"sort"
 	"strings"
@@ -20,6 +21,7 @@ type ResearchOptions struct {
 	ObserveAt     []int         `json:"observe_at"`
 	PolicyChange  *PolicyChange `json:"policy_change,omitempty"`
 	ExposureTrace string        `json:"exposure_trace,omitempty"`
+	TracePathBase string        `json:"trace_path_base,omitempty"`
 	TraceStart    int           `json:"trace_start,omitempty"`
 }
 
@@ -68,6 +70,13 @@ func validateResearch(options *ResearchOptions, metadata *ScenarioMetadata) erro
 	if options == nil {
 		return nil
 	}
+	if options.TracePathBase != "" && options.TracePathBase != "run" {
+		return fmt.Errorf("unsupported research trace path base")
+	}
+	if options.TracePathBase == "run" && options.ExposureTrace != "" &&
+		(filepath.IsAbs(options.ExposureTrace) || filepath.VolumeName(options.ExposureTrace) != "" || strings.Contains(options.ExposureTrace, "\\") || (len(options.ExposureTrace) > 1 && options.ExposureTrace[1] == ':')) {
+		return fmt.Errorf("research trace must be run-relative")
+	}
 	if metadata.DynamicsType != DynamicsTypeHK {
 		return fmt.Errorf("research observations require HK dynamics")
 	}
@@ -102,17 +111,32 @@ func (s *Scenario) attachResearch(saved *ResearchState) error {
 	}
 	state := ResearchState{Options: *s.ResearchOptions, Policy: s.Metadata.RecsysFactoryType, FixedHorizon: s.FixedHorizon}
 	if saved != nil {
-		if !reflect.DeepEqual(saved.Options, *s.ResearchOptions) || saved.FixedHorizon != s.FixedHorizon {
+		previous, err := s.canonicalResearchOptions(saved.Options)
+		if err != nil {
+			return err
+		}
+		current, err := s.canonicalResearchOptions(*s.ResearchOptions)
+		if err != nil {
+			return err
+		}
+		if !reflect.DeepEqual(previous, current) || saved.FixedHorizon != s.FixedHorizon {
 			return fmt.Errorf("research options differ from the saved run")
 		}
 		state = *saved
+		// Only the locator representation changes. Physical, RNG, observer,
+		// intervention and trace-position state remain exactly the saved state.
+		state.Options = *s.ResearchOptions
 	}
 	s.research = &researchObserver{state: state, opinions: make([]float64, s.Metadata.NodeCount)}
 	m := s.Model.(*Float64ModelWrapper[dynamics.HKParams]).M
 	var record func(int, int64, *model.FeedDetails[float64])
 	if state.Options.ExposureTrace != "" {
 		var err error
-		s.research.trace, err = OpenFeedTrace(state.Options.ExposureTrace, state.Trace)
+		tracePath, err := s.resolveResearchTrace(state.Options)
+		if err != nil {
+			return err
+		}
+		s.research.trace, err = OpenFeedTrace(tracePath, state.Trace)
 		if err != nil {
 			return err
 		}
@@ -134,6 +158,48 @@ func (s *Scenario) attachResearch(saved *ResearchState) error {
 		return s.observeResearch()
 	}
 	return nil
+}
+
+// canonicalResearchOptions compares logical trace identity, never a mount path.
+// Legacy absolute references can only move through an explicit resolver.
+func (s *Scenario) canonicalResearchOptions(options ResearchOptions) (ResearchOptions, error) {
+	if options.TracePathBase != "" && options.TracePathBase != "run" {
+		return options, fmt.Errorf("unsupported research trace path base")
+	}
+	if options.ExposureTrace != "" {
+		path, err := s.resolveResearchTrace(options)
+		if err != nil {
+			return options, err
+		}
+		directory, err := filepath.Abs(filepath.Join(s.BaseDir, s.Metadata.UniqueName))
+		if err != nil {
+			return options, err
+		}
+		relative, err := filepath.Rel(directory, path)
+		if err != nil {
+			return options, fmt.Errorf("trace reference must share a filesystem with its run: %w", err)
+		}
+		options.ExposureTrace = filepath.ToSlash(relative)
+	}
+	options.TracePathBase = "run"
+	return options, nil
+}
+
+func (s *Scenario) resolveResearchTrace(options ResearchOptions) (string, error) {
+	path := options.ExposureTrace
+	if options.TracePathBase == "run" {
+		if filepath.IsAbs(path) || filepath.VolumeName(path) != "" || strings.Contains(path, "\\") || (len(path) > 1 && path[1] == ':') {
+			return "", fmt.Errorf("research trace must be run-relative")
+		}
+		path = filepath.Join(s.BaseDir, s.Metadata.UniqueName, filepath.FromSlash(path))
+	} else if s.RelocatePath != nil {
+		var err error
+		path, err = s.RelocatePath(path)
+		if err != nil {
+			return "", err
+		}
+	}
+	return filepath.Abs(path)
 }
 
 func (s *Scenario) prepareResearchStep() error {
@@ -256,6 +322,9 @@ func (s *Scenario) ResearchResult(run RunResult) (*ResearchResult, error) {
 		trace, err = s.research.trace.Finish()
 		if err != nil {
 			return nil, err
+		}
+		if r.Options.TracePathBase == "run" {
+			trace.Version, trace.PathBase, trace.Path = 2, "run", r.Options.ExposureTrace
 		}
 	}
 	return &ResearchResult{ExposureTrace: trace, Index: 0, RNG: s.Metadata.RNG, Endpoints: r.Endpoints, Terminal: state.Terminal,

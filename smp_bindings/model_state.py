@@ -112,7 +112,8 @@ def _checkpoint_research(wire):
       exposure=_checkpoint_exposure(item['Exposure'])) for item in wire['Endpoints'])
   return ResearchRecovery(
       Options=RecoveryOptions(ObserveAt=tuple(options['ObserveAt']), PolicyChange=change,
-                              ExposureTrace=options['ExposureTrace'], TraceStart=options['TraceStart']),
+                              ExposureTrace=options['ExposureTrace'], TraceStart=options['TraceStart'],
+                              TracePathBase=options.get('TracePathBase', '')),
       Endpoints=endpoints, Window=_checkpoint_exposure(wire['Window']), SwitchStep=wire['SwitchStep'],
       SwitchFallback=wire['SwitchFallback'], Policy=wire['Policy'], PolicyEnded=wire['PolicyEnded'],
       Trace=parse_dataclass(TracePosition, wire['Trace']), FixedHorizon=wire['FixedHorizon'])

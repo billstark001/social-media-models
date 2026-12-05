@@ -2,12 +2,14 @@
 
 import lz4.frame
 import msgpack
+import pytest
 
 from smp_bindings.domain import ModelState, Snapshot
 from smp_bindings.model_state import load_snapshot
 
 
-def test_complete_research_envelope_is_available_without_reencoding(tmp_path):
+@pytest.mark.parametrize("portable", [False, True])
+def test_complete_research_envelope_is_available_without_reencoding(tmp_path, portable):
     # Dictionaries here describe the native msgpack boundary, not internal state.
     payload = {"CurStep": 17, "Opinions": [-.4, .4],
                "Graph": {"directed": True, "nodes": {0: {}, 1: {}}, "adjacency": {0: {1: {}}}},
@@ -26,6 +28,9 @@ def test_complete_research_envelope_is_available_without_reencoding(tmp_path):
                 "Window": exposure, "SwitchStep": 8, "SwitchFallback": False,
                 "Policy": "StructureM9", "PolicyEnded": False,
                 "Trace": {"Offset": 0, "Updates": 0, "Slots": 0}, "FixedHorizon": True}
+    if portable:
+        research["Options"].update(TracePathBase="run", ExposureTrace="../traces/feed.jsonl.gz")
+        research["Trace"]["SHA256"] = "ab" * 32
     envelope = {"DynamicsType": "HK", "Data": msgpack.packb(payload, use_bin_type=True),
                 "CompletedStep": 16, "Metadata": {"UniqueName": "one"}, "Research": research}
     path = tmp_path / "checkpoint.msgpack.lz4"
@@ -41,4 +46,6 @@ def test_complete_research_envelope_is_available_without_reencoding(tmp_path):
     assert complete.envelope.Research.SwitchStep == 8
     assert complete.envelope.Research.Endpoints[0].pathway.separation == 1.
     assert complete.envelope.CompletedStep == 16
+    assert complete.envelope.Research.Options.TracePathBase == ("run" if portable else "")
+    assert complete.envelope.Research.Trace.SHA256 == ("ab" * 32 if portable else "")
     assert path.read_bytes() == raw

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"flag"
 	"log"
 	"os"
 	"os/signal"
@@ -16,9 +17,15 @@ func usage(program string) {
 }
 
 func main() {
-	if len(os.Args) == 3 && os.Args[1] == "--job" {
+	if len(os.Args) > 1 && os.Args[1] == "--job" {
+		flags := flag.NewFlagSet("smp job", flag.ContinueOnError)
+		path := flags.String("job", "", "persistent job JSON")
+		mapping := flags.String("path-map", os.Getenv("EHK_PATH_MAP"), "explicit legacy-root mapping JSON")
+		if err := flags.Parse(os.Args[1:]); err != nil || *path == "" || flags.NArg() != 0 {
+			os.Exit(2)
+		}
 		ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-		code, err := runJob(ctx, os.Args[2], os.Stdout)
+		code, err := runJobWithPathMap(ctx, *path, *mapping, os.Stdout)
 		cancel()
 		if err != nil {
 			log.Printf("Persistent run failed: %v", err)

@@ -299,6 +299,7 @@ class TraceReceipt(WireRecord):
     path: str
     updates: int
     slots: int
+    path_base: str | None = None
 
 
 @dataclass(kw_only=True, slots=True)
@@ -344,6 +345,7 @@ class PersistentJob(WireRecord):
     policy_change: PolicyChange | None = None
     exposure_trace: str | None = None
     trace_start: int | None = None
+    path_base: str | None = None
 
 
 @dataclass(kw_only=True, slots=True)
@@ -940,6 +942,7 @@ class RecoveryOptions:
     PolicyChange: PolicyChange | None
     ExposureTrace: str
     TraceStart: int
+    TracePathBase: str = ""
 
 
 @dataclass(kw_only=True, slots=True)
@@ -947,6 +950,7 @@ class TracePosition(WireRecord):
     Offset: int
     Updates: int
     Slots: int
+    SHA256: str = ""
 
 
 @dataclass(kw_only=True, slots=True)
