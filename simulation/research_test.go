@@ -118,7 +118,10 @@ func TestResearchResumesPolicyObservationsAndTrace(t *testing.T) {
 				if !reflect.DeepEqual(fullDump, resumedDump) {
 					t.Fatal("physical state or RNG changed across research resume")
 				}
-				if !reflect.DeepEqual(traceRows(t, full.ExposureTrace.Path), traceRows(t, resumed.ExposureTrace.Path)) {
+				if full.ExposureTrace.Version != 2 || full.ExposureTrace.PathBase != "run" || full.ExposureTrace.Path != "feed.jsonl.gz" || !reflect.DeepEqual(full.ExposureTrace, resumed.ExposureTrace) {
+					t.Fatal("research API did not retain a portable trace receipt")
+				}
+				if !reflect.DeepEqual(traceRows(t, filepath.Join(fullDir, "run", full.ExposureTrace.Path)), traceRows(t, filepath.Join(resumedDir, "run", resumed.ExposureTrace.Path))) {
 					t.Fatal("exposure trace changed across resume")
 				}
 				full.ExposureTrace.Path, resumed.ExposureTrace.Path = "", ""

@@ -94,6 +94,8 @@ func TestLegacyCheckpointMovesWithExplicitMapAndRetainsState(t *testing.T) {
 		t.Fatal(err)
 	}
 	legacy.Research.Trace.SHA256 = "" // old checkpoints did not record a prefix hash.
+	legacy.Research.Options.ExposureTrace = job.ExposureTrace
+	legacy.Research.Options.TracePathBase = "" // pre-portability snapshot fixture.
 	if err := scenario.Serializer.SaveRawSnapshot(legacy); err != nil {
 		t.Fatal(err)
 	}
@@ -178,5 +180,71 @@ func TestLegacyCheckpointMovesWithExplicitMapAndRetainsState(t *testing.T) {
 	writeJob(t, filepath.Join(moved, "input.json"), job)
 	if code, err := runJobWithPathMap(context.Background(), filepath.Join(moved, "input.json"), mapping, io.Discard); code == 0 || err == nil || !strings.Contains(err.Error(), "differs") {
 		t.Fatalf("changed schedule accepted: %d %v", code, err)
+	}
+}
+
+func TestPortableJobAdaptsLegacyRelativeSnapshotWithExecutionAnchor(t *testing.T) {
+	path, job := fixtureJob(t)
+	source := filepath.Dir(path)
+	job.PathBase, job.BasePath, job.ExposureTrace = "job", ".", "feed.jsonl.gz"
+	writeJob(t, path, job)
+	s := simulation.NewScenarioWithOptions(source, job.Metadata, simulation.ScenarioOptions{
+		EnableDumps: true, Quiet: true, FixedHorizon: true,
+		Research: &simulation.ResearchOptions{ObserveAt: job.ObserveAt, ExposureTrace: job.ExposureTrace}})
+	if err := s.InitError(); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 3; i++ {
+		s.Step()
+	}
+	if err := s.DumpError(); err != nil {
+		t.Fatal(err)
+	}
+	legacy, err := s.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy.Research.Options.TracePathBase = ""
+	legacy.Research.Options.ExposureTrace = "fixture/feed.jsonl.gz"
+	if err := s.Serializer.SaveRawSnapshot(legacy); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	resolved, err := readJob(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := freezeJob(filepath.Join(source, "fixture", "job.json"), resolved); err != nil {
+		t.Fatal(err)
+	}
+	container := t.TempDir()
+	moved := filepath.Join(container, "moved")
+	copyJobTree(t, source, moved)
+	mapPath := filepath.Join(container, "locations.json")
+	data, _ := json.Marshal(map[string]any{"schema": 1, "roots": []any{map[string]string{"from": source, "to": "moved"}}})
+	if err := os.WriteFile(mapPath, data, 0644); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(t.TempDir())
+	movedJob := filepath.Join(moved, "input.json")
+	if code, err := runJobWithPathMap(context.Background(), movedJob, mapPath, io.Discard); code == 0 || err == nil {
+		t.Fatal("portable job guessed the anchor of an old relative snapshot")
+	}
+	if code, err := runJobWithExecutionPaths(context.Background(), movedJob, mapPath, ".", io.Discard); code != 2 || err == nil {
+		t.Fatal("relative execution anchor was accepted")
+	}
+	var result bytes.Buffer
+	if code, err := runJobWithExecutionPaths(context.Background(), movedJob, mapPath, source, &result); code != 0 || err != nil {
+		t.Fatalf("explicit legacy anchor: %d %v", code, err)
+	}
+	frozen, err := os.ReadFile(filepath.Join(moved, "fixture", "job.json"))
+	if err != nil || bytes.Contains(frozen, []byte(source)) || bytes.Contains(frozen, []byte("legacy_trace")) || bytes.Contains(frozen, []byte("LegacyTrace")) {
+		t.Fatal("execution anchor entered the frozen job")
+	}
+	var frame researchResultFrame
+	if err := json.Unmarshal(result.Bytes(), &frame); err != nil || frame.Result.ExposureTrace.PathBase != "run" || frame.Result.ExposureTrace.Path != "feed.jsonl.gz" {
+		t.Fatal("legacy relative snapshot did not produce a portable receipt")
 	}
 }

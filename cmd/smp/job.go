@@ -18,18 +18,19 @@ import (
 // persistentJob is the file protocol for reproducible full-history runs.
 // Policy and observer state share the model's recovery snapshot.
 type persistentJob struct {
-	PathBase       string                       `json:"path_base,omitempty"`
-	BasePath       string                       `json:"base_path"`
-	Metadata       *simulation.ScenarioMetadata `json:"metadata"`
-	PolicyChange   *simulation.PolicyChange     `json:"policy_change,omitempty"`
-	FixedHorizon   bool                         `json:"fixed_horizon"`
-	ObserveAt      []int                        `json:"observe_at"`
-	ResultProtocol string                       `json:"result_protocol"`
-	ExposureTrace  string                       `json:"exposure_trace,omitempty"`
-	TraceStart     int                          `json:"trace_start,omitempty"`
-	base           string
-	trace          string
-	pathMap        *utils.PathMap
+	PathBase        string                       `json:"path_base,omitempty"`
+	BasePath        string                       `json:"base_path"`
+	Metadata        *simulation.ScenarioMetadata `json:"metadata"`
+	PolicyChange    *simulation.PolicyChange     `json:"policy_change,omitempty"`
+	FixedHorizon    bool                         `json:"fixed_horizon"`
+	ObserveAt       []int                        `json:"observe_at"`
+	ResultProtocol  string                       `json:"result_protocol"`
+	ExposureTrace   string                       `json:"exposure_trace,omitempty"`
+	TraceStart      int                          `json:"trace_start,omitempty"`
+	base            string
+	trace           string
+	pathMap         *utils.PathMap
+	legacyTraceBase string
 }
 
 type researchResultFrame struct {
@@ -121,6 +122,14 @@ func (job *persistentJob) resolvePaths(path string, mapping *utils.PathMap) erro
 			}
 			trace = filepath.Join(job.base, job.Metadata.UniqueName, filepath.FromSlash(trace))
 		} else {
+			if !utils.AbsolutePath(trace) {
+				// An old relative job explicitly uses this invocation's cwd. Carry
+				// that known anchor into its old snapshot adapter, never the wire.
+				job.legacyTraceBase, err = os.Getwd()
+				if err != nil {
+					return err
+				}
+			}
 			trace, err = mapping.Resolve(trace)
 			if err != nil {
 				return err
@@ -155,6 +164,13 @@ func runJob(ctx context.Context, path string, output io.Writer) (int, error) {
 }
 
 func runJobWithPathMap(ctx context.Context, path, mappingPath string, output io.Writer) (int, error) {
+	return runJobWithExecutionPaths(ctx, path, mappingPath, "", output)
+}
+
+func runJobWithExecutionPaths(ctx context.Context, path, mappingPath, legacyTraceBase string, output io.Writer) (int, error) {
+	if legacyTraceBase != "" && !filepath.IsAbs(legacyTraceBase) {
+		return 2, fmt.Errorf("legacy-trace-base must be an explicit absolute execution anchor")
+	}
 	var mapping *utils.PathMap
 	var err error
 	if mappingPath != "" {
@@ -166,6 +182,9 @@ func runJobWithPathMap(ctx context.Context, path, mappingPath string, output io.
 	job, err := readJobWithMap(path, mapping)
 	if err != nil {
 		return 2, err
+	}
+	if legacyTraceBase != "" {
+		job.legacyTraceBase = legacyTraceBase
 	}
 	directory := filepath.Join(job.base, job.Metadata.UniqueName)
 	if err := os.MkdirAll(directory, 0755); err != nil {
@@ -204,8 +223,9 @@ func runJobWithPathMap(ctx context.Context, path, mappingPath string, output io.
 	portable := job.portable()
 	scenario := simulation.NewScenarioWithOptions(job.base, job.Metadata, simulation.ScenarioOptions{
 		EnableDumps: true, Quiet: true, OutputJSONProgress: false,
-		FixedHorizon: job.FixedHorizon,
-		RelocatePath: mapping.Resolve,
+		FixedHorizon:    job.FixedHorizon,
+		RelocatePath:    mapping.Resolve,
+		LegacyTraceBase: job.legacyTraceBase,
 		Research: &simulation.ResearchOptions{ObserveAt: job.ObserveAt, PolicyChange: job.PolicyChange,
 			ExposureTrace: portable.ExposureTrace, TracePathBase: "run", TraceStart: job.TraceStart},
 	})

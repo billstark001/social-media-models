@@ -54,6 +54,22 @@ semantics only while they still refer to their recorded data.
 The snapshot adapter resolves legacy trace references in memory. It preserves
 the model, RNG, observation windows, policy switch state, and trace offset and
 counters. Research options still compare strictly after path normalization.
+The direct Go `NewScenarioWithOptions` research API also defaults to this
+convention. A new `ExposureTrace` without `TracePathBase` is run-relative;
+an absolute input is converted to a run-relative reference before saving.
+The runtime run directory is anchored once when constructing the scenario.
+An absolute trace on a different filesystem is rejected because it cannot be
+represented relative to the run. Explicit `TracePathBase: "run"` inputs use
+POSIX relative paths, including `..` when the related trace directory is copied.
+
+An old snapshot with a relative trace and no `TracePathBase` needs its original
+execution anchor, supplied as the runtime-only Go `ScenarioOptions.LegacyTraceBase`
+or CLI `--legacy-trace-base ABSOLUTE_DIRECTORY`. This anchor may be combined
+with the explicit root map after moving the data. It never enters a frozen job,
+research options or snapshot. Recovery rejects a missing or relative anchor;
+it does not infer one from the current working directory. A legacy relative job
+can supply its known invocation anchor when its old cwd semantics apply.
+
 New snapshots store `TracePathBase: "run"`; runtime-resolved absolute paths are
 not persisted in these options. New trace checkpoints include a SHA256 of the
 sealed gzip prefix, verified before truncating an interrupted tail or resuming.

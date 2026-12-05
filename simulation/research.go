@@ -13,6 +13,7 @@ import (
 	"smp/observables"
 	smprng "smp/rng"
 	"smp/terminal"
+	"smp/utils"
 )
 
 // ResearchOptions configures canonical online observations and optional policy
@@ -109,13 +110,13 @@ func (s *Scenario) attachResearch(saved *ResearchState) error {
 	if err := validateResearch(s.ResearchOptions, s.Metadata); err != nil {
 		return err
 	}
-	state := ResearchState{Options: *s.ResearchOptions, Policy: s.Metadata.RecsysFactoryType, FixedHorizon: s.FixedHorizon}
+	current, err := s.canonicalResearchOptions(*s.ResearchOptions, false)
+	if err != nil {
+		return err
+	}
+	state := ResearchState{Options: current, Policy: s.Metadata.RecsysFactoryType, FixedHorizon: s.FixedHorizon}
 	if saved != nil {
-		previous, err := s.canonicalResearchOptions(saved.Options)
-		if err != nil {
-			return err
-		}
-		current, err := s.canonicalResearchOptions(*s.ResearchOptions)
+		previous, err := s.canonicalResearchOptions(saved.Options, true)
 		if err != nil {
 			return err
 		}
@@ -125,14 +126,17 @@ func (s *Scenario) attachResearch(saved *ResearchState) error {
 		state = *saved
 		// Only the locator representation changes. Physical, RNG, observer,
 		// intervention and trace-position state remain exactly the saved state.
-		state.Options = *s.ResearchOptions
+		state.Options = current
 	}
+	// Keep expanded locators out of both the checkpoint and the active options.
+	// The caller's options object remains unchanged.
+	s.ResearchOptions = &current
 	s.research = &researchObserver{state: state, opinions: make([]float64, s.Metadata.NodeCount)}
 	m := s.Model.(*Float64ModelWrapper[dynamics.HKParams]).M
 	var record func(int, int64, *model.FeedDetails[float64])
 	if state.Options.ExposureTrace != "" {
 		var err error
-		tracePath, err := s.resolveResearchTrace(state.Options)
+		tracePath, err := s.resolveResearchTrace(state.Options, false)
 		if err != nil {
 			return err
 		}
@@ -162,12 +166,12 @@ func (s *Scenario) attachResearch(saved *ResearchState) error {
 
 // canonicalResearchOptions compares logical trace identity, never a mount path.
 // Legacy absolute references can only move through an explicit resolver.
-func (s *Scenario) canonicalResearchOptions(options ResearchOptions) (ResearchOptions, error) {
+func (s *Scenario) canonicalResearchOptions(options ResearchOptions, legacy bool) (ResearchOptions, error) {
 	if options.TracePathBase != "" && options.TracePathBase != "run" {
 		return options, fmt.Errorf("unsupported research trace path base")
 	}
 	if options.ExposureTrace != "" {
-		path, err := s.resolveResearchTrace(options)
+		path, err := s.resolveResearchTrace(options, legacy)
 		if err != nil {
 			return options, err
 		}
@@ -185,21 +189,44 @@ func (s *Scenario) canonicalResearchOptions(options ResearchOptions) (ResearchOp
 	return options, nil
 }
 
-func (s *Scenario) resolveResearchTrace(options ResearchOptions) (string, error) {
+func (s *Scenario) resolveResearchTrace(options ResearchOptions, legacy bool) (string, error) {
 	path := options.ExposureTrace
 	if options.TracePathBase == "run" {
-		if filepath.IsAbs(path) || filepath.VolumeName(path) != "" || strings.Contains(path, "\\") || (len(path) > 1 && path[1] == ':') {
+		if utils.AbsolutePath(path) || strings.HasPrefix(path, "/") || strings.Contains(path, "\\") {
 			return "", fmt.Errorf("research trace must be run-relative")
 		}
 		path = filepath.Join(s.BaseDir, s.Metadata.UniqueName, filepath.FromSlash(path))
+	} else if legacy {
+		if !utils.AbsolutePath(path) {
+			if !filepath.IsAbs(s.LegacyTraceBase) {
+				return "", fmt.Errorf("legacy relative research trace requires an explicit absolute LegacyTraceBase")
+			}
+			path = filepath.Join(s.LegacyTraceBase, filepath.FromSlash(path))
+		}
+		if s.RelocatePath != nil {
+			var err error
+			path, err = s.RelocatePath(path)
+			if err != nil {
+				return "", err
+			}
+		}
+	} else if !utils.AbsolutePath(path) && !strings.HasPrefix(path, "/") && !strings.HasPrefix(path, "\\") {
+		// New API callers may pass ordinary platform-native relative paths. Their
+		// base is the run directory, including explicit sibling references.
+		path = filepath.Join(s.BaseDir, s.Metadata.UniqueName, filepath.FromSlash(path))
 	} else if s.RelocatePath != nil {
+		// An API caller may still pass the recorded absolute reference together
+		// with an explicit map. Apply that execution mapping before canonicalizing.
 		var err error
 		path, err = s.RelocatePath(path)
 		if err != nil {
 			return "", err
 		}
 	}
-	return filepath.Abs(path)
+	if !filepath.IsAbs(path) {
+		return "", fmt.Errorf("research trace needs an absolute runtime locator; map foreign or drive-relative legacy paths explicitly")
+	}
+	return filepath.Clean(path), nil
 }
 
 func (s *Scenario) prepareResearchStep() error {

@@ -21,11 +21,12 @@ func main() {
 		flags := flag.NewFlagSet("smp job", flag.ContinueOnError)
 		path := flags.String("job", "", "persistent job JSON")
 		mapping := flags.String("path-map", os.Getenv("EHK_PATH_MAP"), "explicit legacy-root mapping JSON")
+		legacyTraceBase := flags.String("legacy-trace-base", "", "explicit absolute execution anchor for old relative snapshot traces")
 		if err := flags.Parse(os.Args[1:]); err != nil || *path == "" || flags.NArg() != 0 {
 			os.Exit(2)
 		}
 		ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-		code, err := runJobWithPathMap(ctx, *path, *mapping, os.Stdout)
+		code, err := runJobWithExecutionPaths(ctx, *path, *mapping, *legacyTraceBase, os.Stdout)
 		cancel()
 		if err != nil {
 			log.Printf("Persistent run failed: %v", err)

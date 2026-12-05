@@ -618,3 +618,4 @@ Historical recommendation parameter names such as `mixRate` require explicit con
 - [`docs/architecture.md`](docs/architecture.md) — package structure, data-flow diagram, serialization schema
 - [`docs/migration.md`](docs/migration.md) — breaking changes and migration scripts
 - [`docs/measurements.md`](docs/measurements.md) — canonical Go measurements and native offline CLI
+- [`docs/persistent-paths.md`](docs/persistent-paths.md) — portable persistent jobs, trace paths and explicit legacy recovery

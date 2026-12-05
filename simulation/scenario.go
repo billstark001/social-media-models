@@ -29,7 +29,9 @@ type Scenario struct {
 	FixedHorizon    bool
 	ResearchOptions *ResearchOptions
 	RelocatePath    func(string) (string, error)
+	LegacyTraceBase string `json:"-" msgpack:"-"`
 	research        *researchObserver
+	pathError       error
 
 	OutputJSONProgress   bool
 	EnableDumps          bool
@@ -52,9 +54,12 @@ type RunResult struct {
 // ScenarioOptions controls runner behavior that is not part of the simulated
 // model. The zero value is useful for lightweight tests.
 type ScenarioOptions struct {
-	FixedHorizon         bool
-	Research             *ResearchOptions
-	RelocatePath         func(string) (string, error)
+	FixedHorizon bool
+	Research     *ResearchOptions
+	RelocatePath func(string) (string, error)
+	// LegacyTraceBase is an explicit absolute execution anchor for old snapshots
+	// whose trace options predate TracePathBase. It is never persisted.
+	LegacyTraceBase      string `json:"-" msgpack:"-"`
 	OutputJSONProgress   bool
 	EnableDumps          bool
 	Quiet                bool
@@ -72,11 +77,16 @@ func NewScenario(dir string, metadata *ScenarioMetadata, outputJSONProgress bool
 
 // NewScenarioWithOptions constructs a scenario with explicit runner options.
 func NewScenarioWithOptions(dir string, metadata *ScenarioMetadata, options ScenarioOptions) *Scenario {
+	// Resolve the caller's runtime directory once. Later cwd changes must not
+	// relocate either the run or its trace.
+	base, pathErr := filepath.Abs(dir)
 	scenario := &Scenario{
-		BaseDir:              dir,
+		BaseDir:              base,
+		pathError:            pathErr,
 		FixedHorizon:         options.FixedHorizon,
 		ResearchOptions:      options.Research,
 		RelocatePath:         options.RelocatePath,
+		LegacyTraceBase:      options.LegacyTraceBase,
 		Metadata:             metadata,
 		OutputJSONProgress:   options.OutputJSONProgress,
 		EnableDumps:          options.EnableDumps,
@@ -85,7 +95,7 @@ func NewScenarioWithOptions(dir string, metadata *ScenarioMetadata, options Scen
 		ProgressCallback:     options.ProgressCallback,
 	}
 	if options.EnableDumps {
-		scenario.Serializer = NewSimulationSerializer(dir, metadata.UniqueName, 2)
+		scenario.Serializer = NewSimulationSerializer(base, metadata.UniqueName, 2)
 	}
 	return scenario
 }
@@ -110,6 +120,9 @@ func (s *Scenario) InitError() error {
 // explicit microscopic graph/opinions. Persistence and step numbering are
 // identical to InitError; with dumps disabled it performs no filesystem I/O.
 func (s *Scenario) InitFromState(initial *InitialState) error {
+	if s.pathError != nil {
+		return fmt.Errorf("resolve scenario directory: %w", s.pathError)
+	}
 	if s.Metadata == nil {
 		return fmt.Errorf("metadata is nil")
 	}
@@ -124,6 +137,14 @@ func (s *Scenario) InitFromState(initial *InitialState) error {
 	}
 	if err := s.Metadata.Validate(); err != nil {
 		return fmt.Errorf("invalid scenario metadata: %w", err)
+	}
+	if err := validateResearch(s.ResearchOptions, s.Metadata); err != nil {
+		return err
+	}
+	if s.ResearchOptions != nil {
+		if _, err := s.canonicalResearchOptions(*s.ResearchOptions, false); err != nil {
+			return err
+		}
 	}
 	rngPool, err := smprng.NewPool(s.Metadata.RNG)
 	if err != nil {
@@ -144,9 +165,6 @@ func (s *Scenario) InitFromState(initial *InitialState) error {
 		eventLogger = s.logEvent
 	}
 
-	if err := validateResearch(s.ResearchOptions, s.Metadata); err != nil {
-		return err
-	}
 	nodeCount := s.Metadata.NodeCount
 	s.Model, err = NewModel(s.Metadata, initial, s.RNG, eventLogger)
 	if err != nil {
@@ -199,6 +217,10 @@ func (s *Scenario) InitFromState(initial *InitialState) error {
 }
 
 func (s *Scenario) Load() bool {
+	if s.pathError != nil {
+		log.Printf("Failed to resolve scenario directory: %v", s.pathError)
+		return false
+	}
 	if !s.EnableDumps || s.Serializer == nil {
 		return false
 	}

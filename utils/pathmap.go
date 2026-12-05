@@ -23,7 +23,7 @@ type PathMap struct {
 
 func AbsolutePath(value string) bool {
 	return filepath.IsAbs(value) || filepath.VolumeName(value) != "" ||
-		(len(value) > 1 && value[1] == ':') || strings.HasPrefix(value, "\\\\")
+		(len(value) > 1 && value[1] == ':') || strings.HasPrefix(value, "/") || strings.HasPrefix(value, "\\\\")
 }
 
 func LoadPathMap(path string) (*PathMap, error) {
