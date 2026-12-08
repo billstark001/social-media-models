@@ -1,6 +1,6 @@
 # Social Media Models
 
-A Go implementation of agent-based social media simulation models with pluggable opinion dynamics. The framework supports multiple opinion-dynamics rules (Hegselmann-Krause, Deffuant) and several recommendation strategies.
+A Go implementation of agent-based social media simulation models with pluggable opinion dynamics. The framework supports Hegselmann–Krause, Deffuant, Galam and Voter dynamics and several recommendation strategies.
 
 ## Repository Structure
 
@@ -9,13 +9,13 @@ A Go implementation of agent-based social media simulation models with pluggable
 ├── cmd/smp-batch/  No-file JSONL batch simulator
 ├── cmd/smp-probe/  Frozen-state counterfactual drift evaluator
 ├── model/          Core types and interfaces (generic over opinion type O and params type P)
-├── dynamics/       Opinion dynamics: HK (Hegselmann-Krause) and Deffuant
+├── dynamics/       Opinion dynamics: HK, Deffuant, Galam and Voter
 ├── recsys/         Recommendation systems (random, opinion, structure, and hybrids)
 ├── probe/          Go probe protocol and HK/Deffuant drift measurement
 ├── rng/            Reproducible named random streams and snapshot state
 ├── simulation/     Scenario runner, serialization (msgpack + LZ4), SQLite event log
 ├── utils/          Graph utilities (ER, small-world, serialize/deserialize)
-└── docs/           Architecture overview and migration guide
+└── docs/           Model description, APIs, storage and migration
 ```
 
 ## Quick Start
@@ -52,57 +52,11 @@ for range 1000 {
 }
 ```
 
-## Model Architecture
+## Model documentation
 
-### Generic Parameterization
+The [EHK ODD description](docs/ehk-odd.md) explains the model's purpose, state, synchronous schedule, recommendation rules, opinion adjustment, reposting, rewiring, initialization and observations. It identifies the paper's settings separately from constructor defaults and summarizes the other dynamics.
 
-Every core type is parameterized over:
-
-- **`O`** — opinion type (default `float64`; can be extended to `bool`, `[2]float64`, etc.)
-- **`P`** — agent-parameter type (default `dynamics.HKParams`)
-
-### Agent Behaviour
-
-Each agent per step:
-
-1. **Views** posts from followed neighbors and from the recommendation system.
-2. **Partitions** posts into concordant (`|Δopinion| ≤ Tolerance`) and discordant.
-3. **Updates opinion** via the chosen dynamics rule.
-4. **Reposts** a concordant post with probability `RepostRate`, otherwise publishes a new post.
-5. **Rewires** — with probability `RewiringRate`, unfollows a discordant neighbor and follows a concordant stranger.
-
-### Opinion Dynamics
-
-| Dynamics                   | Update Rule                                                    | Params           |
-| -------------------------- | -------------------------------------------------------------- | ---------------- |
-| **HK** (Hegselmann-Krause) | Move to weighted mean of concordant opinions × `Influence`     | `HKParams`       |
-| **Deffuant**               | Pick one concordant opinion at random; move by `Influence × Δ` | `DeffuantParams` |
-
-### Recommendation Systems
-
-| Name              | Strategy                             |
-| ----------------- | ------------------------------------ |
-| `Random`          | Uniformly random                     |
-| `Opinion`         | Nearest in opinion space             |
-| `Structure`       | Common-neighbor count                |
-| `OpinionRandom`   | Opinion-distance weighted random     |
-| `StructureRandom` | Structure-similarity weighted random |
-| `Mix`             | Blend of two systems                 |
-
-`Opinion` and `Structure` resolve exact primary-score ties by uniform sampling without replacement on each query, using the existing recommendation RNG stream. IDs only establish reproducible enumeration; they never decide a tie. Opinion retains its marker-based real-query traversal and history-slot multiplicities. Structure retains its cached noisy scores until topology invalidation, but draws a fresh order within each equal-score group. Counterfactual queries use only the caller-owned probe RNG. There is no switch back to ID-based tie selection.
-
-Structure cache snapshots use schema version 2, which retains noisy scores and their tie groups. Older cache snapshots cannot resume under this rule: their scores were not saved, and recomputing them would redraw noise. They are rejected explicitly rather than silently converted. Historical raw trajectories remain readable for offline measurement. Keep old producer binaries and frozen datasets for historical reproduction; start corrected experiments in new datasets.
-
-### Key Parameters
-
-| Parameter         | Description                           | Default |
-| ----------------- | ------------------------------------- | ------- |
-| `Tolerance`       | Concordance threshold                 | 0.25    |
-| `Influence`       | Opinion influence rate (HK only)      | 1.0     |
-| `RepostRate`      | Probability of reposting vs. new post | 0.3     |
-| `RewiringRate`    | Probability of rewiring per step      | 0.1     |
-| `PostRetainCount` | Post history depth per agent          | 3       |
-| `RecsysCount`     | Recommendations per agent per step    | 10      |
+The [architecture guide](docs/architecture.md) describes the Go interfaces, package structure and storage schemas. Historical data and checkpoint changes are covered by the [migration guide](docs/migration.md).
 
 ## Serialization
 

@@ -106,6 +106,12 @@ smp-migrate snapshot ./run/my-sim/checkpoint-*.msgpack.lz4
 
 Both commands are idempotent; conflicting aliases leave the file unchanged. The unused Go alias `GetDefaultRecsysFactoryDefs()` has been removed; use `GetFloat64RecsysFactories[dynamics.HKParams]()` in callers.
 
+### Ranked ties and Structure cache snapshots
+
+Current Opinion and Structure resolve exact primary-score ties by uniform sampling without replacement on each query. IDs establish reproducible enumeration, rather than selecting the winner of a tie. See the [ODD recommendation rules](ehk-odd.md#72-recommendation).
+
+Structure cache snapshots use schema version 2, retaining perturbed scores and their exact-score groups. Older cache snapshots cannot resume under this rule: they did not save scores, and recomputation would redraw noise. They are rejected rather than silently converted. Historical raw trajectories remain readable for offline measurement. Retain old producer binaries and frozen datasets for historical reproduction; begin experiments with the corrected tie rule in new datasets. Counterfactual queries use their caller-owned probe RNG independently of the simulation's streams.
+
 ### Historical integer overrides
 
 Numeric recommendation parameters now interpret equivalent integer and floating values identically across Go, JSON and MsgPack. The old Go factory accepted only `float64` (or `bool`) overrides; integer overrides used its defaults instead. Ordinary JSON simulation requests decoded their numbers as `float64` and are unaffected.

@@ -1,6 +1,6 @@
 # Social-Media-Models: Architecture
 
-This document describes the internal structure of the simulation framework.
+This document describes the internal structure of the simulation framework. The [EHK ODD description](ehk-odd.md) is the model-rule reference, including scheduling, parameters, recommendation and behavioral rules.
 
 ---
 
@@ -75,6 +75,8 @@ type Dynamics[O any, P any] interface {
 
 `cN` / `cR` = concordant neighbor / recommended opinion slices. `dN` / `dR` = discordant equivalents. Returns the next opinion and four-slot statistics.
 
+`AgentOpinionSumRecord` contains summed post-minus-recipient opinion differences for those four partitions, in the order `cN`, `cR`, `dN`, `dR`. Deffuant records all inputs in these statistics even though it samples one entry for its update.
+
 ### Agent Behavior Parameters
 
 Params types that control reposting and rewiring implement:
@@ -88,86 +90,28 @@ type AgentBehaviorParams interface {
 
 All four params types — `dynamics.HKParams`, `dynamics.DeffuantParams`, `dynamics.GalamParams`, and `dynamics.VoterParams` — satisfy this interface.
 
-### Agent Step Logic
-
-Each `SMPAgent[O, P].Step()`:
-
-1. Reads latest posts from followed neighbors.
-2. Requests recommendations from `model.Recsys`.
-3. Calls `model.PartitionPosts` with `model.Dynamics.Concordant` to split posts.
-4. Calls `model.Dynamics.Step` to obtain `nextOpinion` and `opinionSum`.
-5. Decides to repost (with probability `RepostRate`) or publish a new post.
-6. Optionally rewires one discordant follow to a concordant stranger (probability `RewiringRate`).
+Agent behavior and synchronous commitment are specified in the ODD's [process overview](ehk-odd.md#3-process-overview-and-scheduling) and [behavioral submodels](ehk-odd.md#7-submodels). The API implementation is [`SMPAgent.Step`](../model/agent.go) and [`SMPModel.Step`](../model/model.go).
 
 ---
 
 ## `dynamics` Package
 
-Four dynamics are provided. HK and Deffuant use `O = float64`; Galam and Voter use `O = bool`.
+The dynamics interface above supplies both the concordance predicate and the opinion update. Four modules are available:
 
-| Dynamics | Params type | Opinion type | Update rule |
-|---|---|---|---|
-| `HK` | `HKParams` | `float64` | Mean-field bounded confidence |
-| `Deffuant` | `DeffuantParams` | `float64` | Pairwise bounded confidence |
-| `Galam` | `GalamParams` | `bool` | Flip conditioned on summed opinion differences |
-| `Voter` | `VoterParams` | `bool` | Stochastic flip from normalized opinion differences |
+| Dynamics | Params type | Opinion type |
+| --- | --- | --- |
+| `HK` | `HKParams` | `float64` |
+| `Deffuant` | `DeffuantParams` | `float64` |
+| `Galam` | `GalamParams` | `bool` |
+| `Voter` | `VoterParams` | `bool` |
 
-### Hegselmann-Krause (`HK`)
-
-**Params**: `HKParams{Tolerance, Influence, RewiringRate, RepostRate}`
-
-**Concordant**: `|myOp − otherOp| ≤ Tolerance`
-
-**Update**: `nextOp = myOp + Influence × mean(concordant opinions − myOp)`
-
-All statistics (concordant/discordant neighbor and recommended opinion deltas) are recorded in `AgentOpinionSumRecord`.
-
-### Deffuant (`Deffuant`)
-
-**Params**: `DeffuantParams{Tolerance, Influence, RewiringRate, RepostRate}`
-
-**Concordant**: same as HK.
-
-**Update**: pick one concordant opinion `o*` at random; `nextOp = myOp + Influence × (o* − myOp)`.
-
-Statistics are computed over _all_ concordant/discordant opinions regardless of which one was chosen.
-
-### Galam (`Galam`)
-
-**Params**: `GalamParams{Influence, RewiringRate, RepostRate}`
-
-**Opinion type**: `bool`
-
-**Concordant**: `myOp == otherOp`
-
-**Update**: if the summed discordant opinion differences are positive, flip with probability `Influence`. See [`dynamics/galam.go`](../dynamics/galam.go) for the implemented rule.
-
-### Voter (`Voter`)
-
-**Params**: `VoterParams{Influence, RewiringRate, RepostRate}`
-
-**Opinion type**: `bool`
-
-**Concordant**: `myOp == otherOp`
-
-**Update**: compare a uniform draw with `Influence × discordant-difference sum / total-difference sum`. See [`dynamics/voter.go`](../dynamics/voter.go) for the implemented rule.
+See the ODD's [opinion-adjustment submodel](ehk-odd.md#73-opinion-adjustment) for their implemented rules. All four parameter types implement `AgentBehaviorParams`.
 
 ---
 
 ## `recsys` Package
 
-All recommendation systems implement `model.SMPModelRecommendationSystem[O, P]`.
-
-| Name | Strategy |
-|------|----------|
-| `Random` | Sample random agents |
-| `Opinion` | Nearest neighbors in opinion space (sorted index) |
-| `Structure` | Common-neighbor count in the social graph |
-| `OpinionRandom` | Opinion-similarity weighted random sampling |
-| `StructureRandom` | Structure-similarity weighted random sampling |
-| `Mix` | Blend two systems with a fixed ratio |
-
-All are generic `[O, P]`. `Opinion` and `OpinionRandom` convert supported opinions to `float64` for scoring, including `false → 0` and `true → 1` for boolean dynamics.
+Recommendation systems implement `model.SMPModelRecommendationSystem[O, P]`. The built-in types are `Random`, `Opinion`, `Structure`, `OpinionRandom`, `StructureRandom` and `Mix`; [the ODD](ehk-odd.md#72-recommendation) specifies selection, filtering, history, noise and mixture behavior. All types are generic over `[O, P]`. `Opinion` and `OpinionRandom` convert supported opinions to `float64` for scoring, including `false → 0` and `true → 1` for Boolean dynamics.
 
 ---
 
