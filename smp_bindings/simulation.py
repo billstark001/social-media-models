@@ -20,7 +20,8 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from smp_bindings.codec import decode_progress_line
 from smp_bindings.domain import ScenarioMetadata, ProgressEvent, ProgressLineState, parse_dataclass, to_wire
-from smp_bindings.process import process_group_kwargs, terminate_process
+from smp_bindings.process import executable_path, process_group_kwargs, terminate_process
+from smp_bindings.storage import StorageReadyError, validate_storage_ready
 
 try:
   from tqdm import tqdm as _tqdm
@@ -65,6 +66,7 @@ def run_simulation(
   stdout pipe never blocks.
   """
   unique_name = metadata.UniqueName
+  binary_path = executable_path(binary_path)
   metadata_json = json.dumps(to_wire(metadata))
   max_step = metadata.MaxSimulationStep
   if sim_index is not None and sim_total is not None:
@@ -101,6 +103,7 @@ def run_simulation(
   stderr_thread = threading.Thread(target=_drain_stderr, daemon=True)
   stderr_thread.start()
   unexpected_stdout: str | None = None
+  terminal_event: ProgressEvent | None = None
 
   try:
     assert proc.stdout is not None
@@ -120,6 +123,9 @@ def run_simulation(
       msg_type = event.type
       if msg_type == "rng":
         metadata.RNG = event.rng
+      if msg_type == "done":
+        terminal_event = event
+        continue
       if not show_progress:
         continue
       step = int(event.step or 0)
@@ -141,13 +147,6 @@ def run_simulation(
           print("\r" + progress_text + padding, end="", flush=True)
           progress_line_state.active = True
           progress_line_state.last_len = len(progress_text)
-        elif msg_type == "done":
-          _clear_inline_progress_line()
-          done_type = event.stop_reason or "?"
-          print(
-              f"{progress_prefix}[{unique_name}] done ({done_type}) at step {step}",
-              flush=True,
-          )
 
     proc.wait()
 
@@ -162,6 +161,17 @@ def run_simulation(
           f"Simulation '{unique_name}' emitted non-protocol stdout: "
           + unexpected_stdout
       )
+
+    if terminal_event is None:
+      raise RuntimeError(f"Simulation '{unique_name}' emitted no terminal completion frame")
+    if terminal_event.step is None or terminal_event.step > max_step or terminal_event.stop_reason is None:
+      raise RuntimeError(f"Simulation '{unique_name}' emitted invalid terminal completion state")
+    validate_storage_ready(binary_path, base_path, unique_name,
+                           step=terminal_event.step, stop_reason=terminal_event.stop_reason)
+    if show_progress:
+      with print_lock:
+        _clear_inline_progress_line()
+        print(f"{progress_prefix}[{unique_name}] done ({terminal_event.stop_reason}) at step {terminal_event.step}", flush=True)
 
     return unique_name
   finally:
@@ -203,8 +213,8 @@ def run_simulations(
       * ``False`` – suppress all per-simulation output.
       * ``None``  – auto-detect: show only when stdout is a terminal.
   skip_finished:
-      Skip simulations whose output directory already contains a *finished*
-      mark file, avoiding redundant re-runs (default ``True``).
+      Skip finished simulations with a valid storage-ready receipt from this
+      executable (default ``True``). Reopen other finished runs to seal them.
   show_position:
       When ``True``, prefix progress lines with ``[i/n]`` where ``i`` is the
       simulation's launch order among pending scenarios and ``n`` is the
@@ -226,7 +236,12 @@ def run_simulations(
   skipped: list[str] = []
   for meta in scenario_list:
     if skip_finished and is_simulation_finished(base_path, meta):
-      skipped.append(meta.UniqueName)
+      try:
+        validate_storage_ready(binary_path, base_path, meta.UniqueName)
+      except StorageReadyError:
+        pending.append(meta)
+      else:
+        skipped.append(meta.UniqueName)
     else:
       pending.append(meta)
 

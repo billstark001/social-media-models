@@ -58,6 +58,7 @@ from smp_bindings.process import (
 )
 from smp_bindings.record import RawSimulationRecord
 from smp_bindings.trajectory import TrajectoryReader
+from smp_bindings.storage import StorageReadyError, validate_storage_ready
 from smp_bindings.simulation import (
     is_simulation_finished,
     run_simulation,
@@ -109,6 +110,8 @@ __all__ = [
     "run_probe_jobs",
     "run_probe_run",
     "TrajectoryReader",
+    "StorageReadyError",
+    "validate_storage_ready",
     "run_simulation",
     "run_simulations",
     "terminate_process",
