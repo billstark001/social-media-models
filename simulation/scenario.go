@@ -11,6 +11,7 @@ import (
 	smprng "smp/rng"
 	"smp/trajectory"
 	"smp/utils"
+	"sync"
 	"time"
 
 	"github.com/schollz/progressbar/v3"
@@ -32,12 +33,17 @@ type Scenario struct {
 	LegacyTraceBase string `json:"-" msgpack:"-"`
 	research        *researchObserver
 	pathError       error
+	closeMu         sync.Mutex
+	closed          bool
+	closeErr        error
+	storageStarted  bool
 
-	OutputJSONProgress   bool
-	EnableDumps          bool
-	Quiet                bool
-	ProgressStepInterval int
-	ProgressCallback     func(ScenarioProgress)
+	OutputJSONProgress      bool
+	EnableDumps             bool
+	Quiet                   bool
+	ProgressStepInterval    int
+	ProgressCallback        func(ScenarioProgress)
+	DeferCompletionProgress bool `json:"-" msgpack:"-"`
 }
 
 type ScenarioProgress struct {
@@ -59,12 +65,13 @@ type ScenarioOptions struct {
 	RelocatePath func(string) (string, error)
 	// LegacyTraceBase is an explicit absolute execution anchor for old snapshots
 	// whose trace options predate TracePathBase. It is never persisted.
-	LegacyTraceBase      string `json:"-" msgpack:"-"`
-	OutputJSONProgress   bool
-	EnableDumps          bool
-	Quiet                bool
-	ProgressStepInterval int
-	ProgressCallback     func(ScenarioProgress)
+	LegacyTraceBase         string `json:"-" msgpack:"-"`
+	OutputJSONProgress      bool
+	EnableDumps             bool
+	Quiet                   bool
+	ProgressStepInterval    int
+	ProgressCallback        func(ScenarioProgress)
+	DeferCompletionProgress bool `json:"-" msgpack:"-"`
 }
 
 // NewScenario preserves the historical constructor behavior, including dumps.
@@ -81,18 +88,19 @@ func NewScenarioWithOptions(dir string, metadata *ScenarioMetadata, options Scen
 	// relocate either the run or its trace.
 	base, pathErr := filepath.Abs(dir)
 	scenario := &Scenario{
-		BaseDir:              base,
-		pathError:            pathErr,
-		FixedHorizon:         options.FixedHorizon,
-		ResearchOptions:      options.Research,
-		RelocatePath:         options.RelocatePath,
-		LegacyTraceBase:      options.LegacyTraceBase,
-		Metadata:             metadata,
-		OutputJSONProgress:   options.OutputJSONProgress,
-		EnableDumps:          options.EnableDumps,
-		Quiet:                options.Quiet,
-		ProgressStepInterval: options.ProgressStepInterval,
-		ProgressCallback:     options.ProgressCallback,
+		BaseDir:                 base,
+		pathError:               pathErr,
+		FixedHorizon:            options.FixedHorizon,
+		ResearchOptions:         options.Research,
+		RelocatePath:            options.RelocatePath,
+		LegacyTraceBase:         options.LegacyTraceBase,
+		Metadata:                metadata,
+		OutputJSONProgress:      options.OutputJSONProgress,
+		EnableDumps:             options.EnableDumps,
+		Quiet:                   options.Quiet,
+		ProgressStepInterval:    options.ProgressStepInterval,
+		ProgressCallback:        options.ProgressCallback,
+		DeferCompletionProgress: options.DeferCompletionProgress,
 	}
 	if options.EnableDumps {
 		scenario.Serializer = NewSimulationSerializer(base, metadata.UniqueName, 2)
@@ -152,6 +160,9 @@ func (s *Scenario) InitFromState(initial *InitialState) error {
 	}
 	s.RNG = rngPool
 	if s.EnableDumps {
+		if err := s.beginStorageWrite(); err != nil {
+			return err
+		}
 		if s.Serializer == nil {
 			return fmt.Errorf("persistence is enabled without a serializer")
 		}
@@ -247,6 +258,10 @@ func (s *Scenario) Load() bool {
 	}
 	if err != nil {
 		log.Printf("Failed to inspect event db: %v", err)
+		return false
+	}
+	if err := s.beginStorageWrite(); err != nil {
+		log.Printf("Failed to begin persisted run: %v", err)
 		return false
 	}
 
@@ -576,7 +591,7 @@ iterLoop:
 
 	if isCtxDone {
 		stopReason = "cancelled"
-		if s.OutputJSONProgress {
+		if s.OutputJSONProgress && !s.DeferCompletionProgress {
 			_ = progress.WriteJSONL(os.Stdout, progress.Event{
 				RequestID:  s.Metadata.UniqueName,
 				Type:       progress.TypeDone,
@@ -584,12 +599,12 @@ iterLoop:
 				MaxStep:    maxSimCount,
 				StopReason: stopReason,
 			})
-		} else if !s.Quiet {
+		} else if !s.Quiet && !s.DeferCompletionProgress {
 			log.Printf("Simulation ended (`ctx.Done()` received, step: %d)", st)
 		}
 	} else {
 		if !isShouldNotContinue {
-			if s.OutputJSONProgress {
+			if s.OutputJSONProgress && !s.DeferCompletionProgress {
 				_ = progress.WriteJSONL(os.Stdout, progress.Event{
 					RequestID:  s.Metadata.UniqueName,
 					Type:       progress.TypeDone,
@@ -597,12 +612,12 @@ iterLoop:
 					MaxStep:    maxSimCount,
 					StopReason: stopReason,
 				})
-			} else if !s.Quiet {
+			} else if !s.Quiet && !s.DeferCompletionProgress {
 				log.Printf("Simulation ended (max iteration reached, step: %d)", st)
 			}
 		} else {
 			stopReason = "halt"
-			if s.OutputJSONProgress {
+			if s.OutputJSONProgress && !s.DeferCompletionProgress {
 				_ = progress.WriteJSONL(os.Stdout, progress.Event{
 					RequestID:  s.Metadata.UniqueName,
 					Type:       progress.TypeDone,
@@ -610,7 +625,7 @@ iterLoop:
 					MaxStep:    maxSimCount,
 					StopReason: stopReason,
 				})
-			} else if !s.Quiet {
+			} else if !s.Quiet && !s.DeferCompletionProgress {
 				log.Printf("Simulation ended (shouldContinue == false, step: %d)", st)
 			}
 		}
@@ -663,19 +678,4 @@ func (s *Scenario) logEvent(event *model.EventRecord) {
 
 	}
 
-}
-
-// Close releases owned resources after the last dump. An unfinished feed trace
-// retains its checkpointed prefix for the next invocation.
-func (s *Scenario) Close() error {
-	var first error
-	if s.research != nil && s.research.trace != nil {
-		first = s.research.trace.Close()
-	}
-	if s.DB != nil {
-		if err := s.DB.Close(); first == nil {
-			first = err
-		}
-	}
-	return first
 }

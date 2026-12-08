@@ -1,8 +1,8 @@
 package simulation
 
 import (
+	"context"
 	"database/sql"
-	"errors"
 	"fmt"
 	"net/url"
 	"path/filepath"
@@ -15,10 +15,14 @@ import (
 )
 
 type EventDB struct {
-	db        *sql.DB
-	batchSize int
-	mu        sync.Mutex
-	cache     []*model.EventRecord
+	db         *sql.DB
+	batchSize  int
+	mu         sync.Mutex
+	readers    sync.WaitGroup
+	cache      []*model.EventRecord
+	closed     bool
+	closeErr   error
+	checkpoint WALCheckpoint
 
 	eventStmt     *sql.Stmt
 	rewiringStmt  *sql.Stmt
@@ -141,17 +145,12 @@ func OpenEventDB(filename string, batchSize int) (*EventDB, error) {
 	}, nil
 }
 
-func (edb *EventDB) Close() error {
-	edb.mu.Lock()
-	defer edb.mu.Unlock()
-	flushErr := edb.flushLocked()
-	return errors.Join(flushErr, edb.eventStmt.Close(), edb.rewiringStmt.Close(),
-		edb.postStmt.Close(), edb.viewPostsStmt.Close(), edb.db.Close())
-}
-
 func (edb *EventDB) StoreEvent(event *model.EventRecord) error {
 	edb.mu.Lock()
 	defer edb.mu.Unlock()
+	if edb.closed {
+		return ErrEventDBClosed
+	}
 	edb.cache = append(edb.cache, event)
 	if len(edb.cache) >= edb.batchSize {
 		return edb.flushLocked()
@@ -162,27 +161,42 @@ func (edb *EventDB) StoreEvent(event *model.EventRecord) error {
 func (edb *EventDB) Flush() error {
 	edb.mu.Lock()
 	defer edb.mu.Unlock()
+	if edb.closed {
+		return ErrEventDBClosed
+	}
 	return edb.flushLocked()
 }
 
 func (edb *EventDB) flushLocked() error {
+	return edb.flushLockedWithContext(context.Background(), nil)
+}
+
+// The normal writer retains its existing background-context/pool behavior.
+// Checked close may supply a connection with its own bounded busy timeout.
+func (edb *EventDB) flushLockedWithContext(ctx context.Context, conn *sql.Conn) error {
 	if len(edb.cache) == 0 {
 		return nil
 	}
-	tx, err := edb.db.Begin()
+	var tx *sql.Tx
+	var err error
+	if conn == nil {
+		tx, err = edb.db.Begin()
+	} else {
+		tx, err = conn.BeginTx(ctx, nil)
+	}
 	if err != nil {
 		return fmt.Errorf("failed to begin transaction: %w", err)
 	}
 	// Bind each prepared statement once per batch. Rebinding for every event
 	// retains another transaction-owned sql.Stmt until commit.
-	eventStmt := tx.Stmt(edb.eventStmt)
-	rewiringStmt := tx.Stmt(edb.rewiringStmt)
-	postStmt := tx.Stmt(edb.postStmt)
-	viewPostsStmt := tx.Stmt(edb.viewPostsStmt)
+	eventStmt := tx.StmtContext(ctx, edb.eventStmt)
+	rewiringStmt := tx.StmtContext(ctx, edb.rewiringStmt)
+	postStmt := tx.StmtContext(ctx, edb.postStmt)
+	viewPostsStmt := tx.StmtContext(ctx, edb.viewPostsStmt)
 
 	eventIDs := make([]int64, len(edb.cache))
 	for i, event := range edb.cache {
-		res, err := eventStmt.Exec(event.Type, event.AgentID, event.Step)
+		res, err := eventStmt.ExecContext(ctx, event.Type, event.AgentID, event.Step)
 		if err != nil {
 			tx.Rollback()
 			return fmt.Errorf("failed to insert event: %w", err)
@@ -199,7 +213,7 @@ func (edb *EventDB) flushLocked() error {
 		switch event.Type {
 		case "Rewiring":
 			if body, ok := event.Body.(model.RewiringEventBody); ok {
-				_, err := rewiringStmt.Exec(eventIDs[i], body.AgentID, body.Unfollow, body.Follow)
+				_, err := rewiringStmt.ExecContext(ctx, eventIDs[i], body.AgentID, body.Unfollow, body.Follow)
 				if err != nil {
 					tx.Rollback()
 					return fmt.Errorf("failed to insert rewiring event: %w", err)
@@ -237,7 +251,7 @@ func (edb *EventDB) flushLocked() error {
 				tx.Rollback()
 				return fmt.Errorf("invalid PostEventBody type")
 			}
-			_, err := postStmt.Exec(eventIDs[i], agentID, step, opinion, isRepost)
+			_, err := postStmt.ExecContext(ctx, eventIDs[i], agentID, step, opinion, isRepost)
 			if err != nil {
 				tx.Rollback()
 				return fmt.Errorf("failed to insert post event: %w", err)
@@ -258,7 +272,7 @@ func (edb *EventDB) flushLocked() error {
 				tx.Rollback()
 				return fmt.Errorf("failed to marshal ViewPostsEventBody: %w", err)
 			}
-			if _, err := viewPostsStmt.Exec(eventIDs[i], data); err != nil {
+			if _, err := viewPostsStmt.ExecContext(ctx, eventIDs[i], data); err != nil {
 				tx.Rollback()
 				return fmt.Errorf("failed to insert view posts event: %w", err)
 			}
@@ -280,6 +294,9 @@ func (edb *EventDB) flushLocked() error {
 func (edb *EventDB) DeleteEventsAfterStep(step int) error {
 	edb.mu.Lock()
 	defer edb.mu.Unlock()
+	if edb.closed {
+		return ErrEventDBClosed
+	}
 	if err := edb.flushLocked(); err != nil {
 		return err
 	}
@@ -291,6 +308,16 @@ func (edb *EventDB) DeleteEventsAfterStep(step int) error {
 }
 
 func (edb *EventDB) GetEvents() ([]*model.EventRecord, error) {
+	// Register owned readers before checked close. Nested reads keep the normal
+	// pool available; limiting it to one connection deadlocks.
+	edb.mu.Lock()
+	if edb.closed {
+		edb.mu.Unlock()
+		return nil, ErrEventDBClosed
+	}
+	edb.readers.Add(1)
+	edb.mu.Unlock()
+	defer edb.readers.Done()
 	rows, err := edb.db.Query(`
 		SELECT e.id, e.type, e.agent_id, e.step FROM events e
 		ORDER BY e.step ASC

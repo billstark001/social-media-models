@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -167,12 +168,11 @@ func runJobWithPathMap(ctx context.Context, path, mappingPath string, output io.
 	return runJobWithExecutionPaths(ctx, path, mappingPath, "", output)
 }
 
-func runJobWithExecutionPaths(ctx context.Context, path, mappingPath, legacyTraceBase string, output io.Writer) (int, error) {
+func runJobWithExecutionPaths(ctx context.Context, path, mappingPath, legacyTraceBase string, output io.Writer) (code int, err error) {
 	if legacyTraceBase != "" && !filepath.IsAbs(legacyTraceBase) {
 		return 2, fmt.Errorf("legacy-trace-base must be an explicit absolute execution anchor")
 	}
 	var mapping *utils.PathMap
-	var err error
 	if mappingPath != "" {
 		mapping, err = utils.LoadPathMap(mappingPath)
 		if err != nil {
@@ -229,7 +229,11 @@ func runJobWithExecutionPaths(ctx context.Context, path, mappingPath, legacyTrac
 		Research: &simulation.ResearchOptions{ObserveAt: job.ObserveAt, PolicyChange: job.PolicyChange,
 			ExposureTrace: portable.ExposureTrace, TracePathBase: "run", TraceStart: job.TraceStart},
 	})
-	defer scenario.Close()
+	defer func() {
+		if closeErr := scenario.Close(); closeErr != nil {
+			code, err = 1, errors.Join(err, fmt.Errorf("close persistent run: %w", closeErr))
+		}
+	}()
 	initialized, err := initializeScenario(scenario)
 	if err != nil {
 		return 1, err
@@ -257,14 +261,21 @@ func runJobWithExecutionPaths(ctx context.Context, path, mappingPath, legacyTrac
 		(run.Step != job.Metadata.MaxSimulationStep && (job.FixedHorizon || run.StopReason != "halt")) {
 		return 1, fmt.Errorf("research run ended before its fixed horizon")
 	}
+	return publishResearchResult(output, job, scenario, run)
+}
+
+func publishResearchResult(output io.Writer, job *persistentJob, scenario *simulation.Scenario, run simulation.RunResult) (int, error) {
 	result, err := scenario.ResearchResult(run)
 	if err != nil {
+		return 1, err
+	}
+	if _, err := scenario.FinalizeStorage(context.Background(), run); err != nil {
 		return 1, err
 	}
 	if err := json.NewEncoder(output).Encode(researchResultFrame{
 		Type: "research_result", Protocol: job.ResultProtocol, Result: result,
 	}); err != nil {
-		return 1, err
+		return 1, errors.Join(err, scenario.InvalidateStorageReady())
 	}
 	return 0, nil
 }
