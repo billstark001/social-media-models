@@ -41,6 +41,10 @@ func copyStandaloneEventDB(t *testing.T, path string) EventCounts {
 }
 
 func TestEventDBCheckedCloseRejectsHeldReaderAndAllowsFreshRetry(t *testing.T) {
+	sqliteVersion, sqliteVersionNumber, _ := sqlite3.Version()
+	if sqliteVersionNumber < 3051003 {
+		t.Fatalf("WAL finalization requires patched SQLite >= 3.51.3, got %s", sqliteVersion)
+	}
 	path := filepath.Join(t.TempDir(), "events.db")
 	db, err := OpenEventDB(path, 100)
 	if err != nil {
@@ -107,7 +111,7 @@ func TestEventDBCheckedCloseRejectsHeldReaderAndAllowsFreshRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkpoint, err := db.SealedCheckpoint()
-	if err != nil || checkpoint.Mode != "RESTART" || checkpoint.Busy != 0 || checkpoint.Log != checkpoint.Checkpointed || checkpoint.SQLite != "3.51.3" {
+	if err != nil || checkpoint.Mode != "RESTART" || checkpoint.Busy != 0 || checkpoint.Log != checkpoint.Checkpointed || checkpoint.SQLite != sqliteVersion {
 		t.Fatalf("checkpoint proof: %+v err=%v", checkpoint, err)
 	}
 	if counts := copyStandaloneEventDB(t, path); counts.Events != 2 || counts.Posts != 2 {

@@ -1,9 +1,9 @@
 module smp
 
-go 1.24.1
+go 1.25
 
 require (
-	github.com/klauspost/compress v1.18.0
+	github.com/klauspost/compress v1.20.5
 	github.com/vmihailenco/msgpack/v5 v5.4.1
 )
 
@@ -15,8 +15,8 @@ require (
 )
 
 require (
-	github.com/mattn/go-sqlite3 v1.14.36
-	github.com/pierrec/lz4/v4 v4.1.22
+	github.com/mattn/go-sqlite3 v1.14.53
+	github.com/pierrec/lz4/v4 v4.1.35
 	github.com/schollz/progressbar/v3 v3.18.0
 	github.com/vmihailenco/tagparser/v2 v2.0.0 // indirect
 	gonum.org/v1/gonum v0.15.1
